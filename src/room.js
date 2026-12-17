@@ -11,6 +11,9 @@
 import { DurableObject } from "../host/runtime.js";
 import { verifyAttestation, verifyAssertion } from "./appattest.js";
 import { APPLE_APP_ATTEST_ROOT_PEM } from "./appleRoot.js";
+import { verifyAndroidAttestation, verifyAndroidAssertion } from "./androidattest.js";
+import { createRevocationList, RevocationListUnavailable, STATUS_URL } from "./attestationStatus.js";
+import { GOOGLE_ATTESTATION_ROOTS_PEM } from "./googleAttestationRoots.js";
 
 const PROTOCOL_VERSION = 1;
 const NONCE_BYTES = 32;
@@ -101,6 +104,46 @@ function tagOf(att) {
 // direct unit test of the fail-closed logic.
 export function attestationRequired(env) {
   return env.ATTEST_REQUIRED !== "false";
+}
+
+// The two attestation formats /attest accepts. A ticket and the registration
+// token it leads to remember which one, so /register checks the matching
+// assertion.
+const FORMAT_APPLE = "apple-appattest";
+const FORMAT_ANDROID = "android-key";
+
+// One revocation list per process (per URL, so tests can point elsewhere):
+// every room shares the cached copy.
+const revocationLists = new Map();
+function revocationList(env) {
+  const url = env.ANDROID_ATTEST_STATUS_URL || STATUS_URL;
+  if (!revocationLists.has(url)) revocationLists.set(url, createRevocationList({ url }));
+  return revocationLists.get(url);
+}
+
+// Android attestation settings. ANDROID_PACKAGE and ANDROID_CERT_DIGESTS (the
+// SHA-256 of each acceptable app signing certificate, hex, comma-separated)
+// must both be set, or Android attestation is refused. ANDROID_ATTEST_ENV
+// "development" accepts software keys, unlocked devices and expired issuers,
+// for a test relay and the emulator; anything else is production.
+// ANDROID_ATTEST_EXTRA_ROOTS_PEM adds trusted roots to Google's (the
+// emulator's software root on a test relay, a throwaway root in tests). It is
+// honored only in development mode: the emulator root's private keys are in
+// the AOSP source, so trusting it would let anyone forge a chain.
+function androidAttestationConfig(env) {
+  const packageName = env.ANDROID_PACKAGE;
+  const development = env.ANDROID_ATTEST_ENV === "development";
+  const digests = (env.ANDROID_CERT_DIGESTS || "").split(/[\s,]+/).filter(Boolean);
+  if (!packageName || digests.length === 0) return null;
+  const extraRoots = (development ? env.ANDROID_ATTEST_EXTRA_ROOTS_PEM || "" : "")
+    .split(/(?<=-----END CERTIFICATE-----)/).map((p) => p.trim()).filter(Boolean);
+  return {
+    packageName,
+    signingCertDigests: digests,
+    trustedRootsPem: [...GOOGLE_ATTESTATION_ROOTS_PEM, ...extraRoots],
+    allowSoftwareAndUnlocked: development,
+    ignoreValidity: development,
+  };
 }
 
 function b64(bytes) {
@@ -450,7 +493,8 @@ export class Room extends DurableObject {
       if (!consumed) {
         return this.reject(ws, "bad ticket");
       }
-      return this.admit(ws, att.role, { keyId: ticketRec.keyId, publicKey: ticketRec.publicKey }, "ticket");
+      return this.admit(ws, att.role,
+        { keyId: ticketRec.keyId, publicKey: ticketRec.publicKey, format: ticketRec.format ?? FORMAT_APPLE }, "ticket");
     }
     // Open-mode pairing: admit on connect (the documented degradation; bounded
     // by the per-park cycle cap and SAS confirmation, added later).
@@ -553,6 +597,7 @@ export class Room extends DurableObject {
       if (attest) {
         rec.attestKeyId = attest.keyId;
         rec.attestPublicKey = attest.publicKey;
+        rec.attestFormat = attest.format;
       }
       await this.ctx.storage.put(`regtoken:${token}`, rec);
       await this.ensureAlarm(); // (4) so the token is pruned if never used
@@ -597,8 +642,25 @@ export class Room extends DurableObject {
     } catch {
       return json(400, { ok: false, error: "bad json" });
     }
-    const { challenge, attestationObject } = body;
-    if (typeof challenge !== "string" || typeof attestationObject !== "string") {
+    const { challenge } = body;
+    const format = body.format ?? FORMAT_APPLE;
+    if (format !== FORMAT_APPLE && format !== FORMAT_ANDROID) {
+      return json(400, { ok: false, error: "unsupported format" });
+    }
+    const android = format === FORMAT_ANDROID ? androidAttestationConfig(this.env) : null;
+    if (format === FORMAT_ANDROID && !android) {
+      // Checked first, before any field or challenge, so a phone can ask with just
+      // {"format":"android-key"} whether this relay takes Android pairings.
+      return json(403, { ok: false, error: "android attestation not configured" });
+    }
+    if (typeof challenge !== "string") {
+      return json(400, { ok: false, error: "missing fields" });
+    }
+    if (format === FORMAT_APPLE && typeof body.attestationObject !== "string") {
+      return json(400, { ok: false, error: "missing fields" });
+    }
+    if (format === FORMAT_ANDROID &&
+        (!Array.isArray(body.certificateChain) || !body.certificateChain.every((c) => typeof c === "string"))) {
       return json(400, { ok: false, error: "missing fields" });
     }
     const challengeKey = `attestchallenge:${challenge}`;
@@ -619,19 +681,30 @@ export class Room extends DurableObject {
 
     let attested;
     try {
-      attested = await verifyAttestation({
-        attestationObject: b64ToBytes(attestationObject),
-        clientDataHash,
-        appId: this.env.APP_ID,
-        environment: this.env.APPATTEST_ENV,
-        trustedRootPem: this.env.APPATTEST_ROOT_PEM || APPLE_APP_ATTEST_ROOT_PEM,
-      });
+      attested = android
+        ? await verifyAndroidAttestation({
+          certificateChain: body.certificateChain.map(b64ToBytes),
+          clientDataHash,
+          ...android,
+          revokedSerials: () => revocationList(this.env).revokedSerials(),
+        })
+        : await verifyAttestation({
+          attestationObject: b64ToBytes(body.attestationObject),
+          clientDataHash,
+          appId: this.env.APP_ID,
+          environment: this.env.APPATTEST_ENV,
+          trustedRootPem: this.env.APPATTEST_ROOT_PEM || APPLE_APP_ATTEST_ROOT_PEM,
+        });
     } catch (e) {
       // Log the specific reason (chain, nonce, AAGUID/environment, app id) so
       // `wrangler tail` reveals which check failed during device testing. The
       // body stays generic, since the client cannot act on the detail. The
       // attestation is opaque to the relay, so the message leaks nothing.
       this.dlog("attest rejected:", e?.message);
+      if (e instanceof RevocationListUnavailable) {
+        // Not a verdict on the phone: it should try again later, not give up.
+        return json(503, { ok: false, error: "attestation unavailable" });
+      }
       return json(403, { ok: false, error: "attestation rejected" });
     }
 
@@ -640,6 +713,7 @@ export class Room extends DurableObject {
       expiresAt: Date.now() + TICKET_TTL_MS,
       keyId: b64(attested.keyId),
       publicKey: b64(attested.publicKeyRaw),
+      format,
     });
     await this.ensureAlarm(); // (4) so an unredeemed ticket is pruned
     return json(200, { ok: true, ticket });
@@ -674,8 +748,9 @@ export class Room extends DurableObject {
     // Under attestation, registration must ALSO prove CURRENT possession of the
     // attested key with an assertion over a fresh challenge (the token alone
     // proves attestation happened at admission; the assertion proves it again,
-    // now, and is replay-bound by the single-use challenge and a strictly
-    // increasing counter). The attested key id is pinned as the registrant.
+    // now, and is replay-bound by the single-use challenge and, for App Attest,
+    // a strictly increasing counter). The attested key id is pinned as the
+    // registrant.
     if (attestationRequired(this.env)) {
       if (!rec.attestKeyId || !rec.attestPublicKey) {
         return json(403, { ok: false, error: "token not attested" });
@@ -692,26 +767,39 @@ export class Room extends DurableObject {
       const clientDataHash = new Uint8Array(await crypto.subtle.digest("SHA-256",
         canonicalEncode("iterm2-relay-attest",
           [b64ToBytes(body.challenge), new TextEncoder().encode(this.env.RELAY_ORIGIN)])));
+      const isAndroid = rec.attestFormat === FORMAT_ANDROID;
       let asserted;
       try {
-        asserted = await verifyAssertion({
-          assertion: b64ToBytes(body.assertion),
-          clientDataHash,
-          publicKeyRaw: b64ToBytes(rec.attestPublicKey),
-          appId: this.env.APP_ID,
-        });
+        if (isAndroid) {
+          await verifyAndroidAssertion({
+            signature: b64ToBytes(body.assertion),
+            clientDataHash,
+            publicKeyRaw: b64ToBytes(rec.attestPublicKey),
+          });
+        } else {
+          asserted = await verifyAssertion({
+            assertion: b64ToBytes(body.assertion),
+            clientDataHash,
+            publicKeyRaw: b64ToBytes(rec.attestPublicKey),
+            appId: this.env.APP_ID,
+          });
+        }
       } catch (e) {
         // Surface the specific reason (signature / CBOR shape / key import /
         // rpId) so a registration failure is diagnosable. The response goes only
         // to the token-bearing client and carries no PII.
         return json(403, { ok: false, error: `assertion rejected: ${String((e && e.message) || e)}` });
       }
-      const counterKey = `assertcounter:${rec.attestKeyId}`;
-      const lastCounter = await this.ctx.storage.get(counterKey);
-      if (lastCounter !== undefined && asserted.counter <= lastCounter) {
-        return json(403, { ok: false, error: "stale assertion" });
+      // App Attest's counter is a second replay defence. An Android key has no
+      // counter; the single-use challenge consumed above is the replay defence.
+      if (!isAndroid) {
+        const counterKey = `assertcounter:${rec.attestKeyId}`;
+        const lastCounter = await this.ctx.storage.get(counterKey);
+        if (lastCounter !== undefined && asserted.counter <= lastCounter) {
+          return json(403, { ok: false, error: "stale assertion" });
+        }
+        await this.ctx.storage.put(counterKey, asserted.counter);
       }
-      await this.ctx.storage.put(counterKey, asserted.counter);
       await this.ctx.storage.put("registrantKeyId", rec.attestKeyId);
     }
 

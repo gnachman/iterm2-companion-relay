@@ -18,6 +18,7 @@
 import "reflect-metadata";
 import * as x509 from "@peculiar/x509";
 import { decode as cborDecode } from "./cbor.js";
+import { derEcdsaToRaw } from "./der.js";
 
 const NONCE_OID = "1.2.840.113635.100.8.2";
 // AAGUID bytes: ASCII tag zero-padded to 16. Distinguishes the production App
@@ -153,7 +154,12 @@ export async function verifyAssertion({
   } catch (e) {
     throw new AppAttestError(`pinned key import failed: ${e.message}`);
   }
-  const rawSig = derEcdsaToRaw(signatureDer, 32);
+  let rawSig;
+  try {
+    rawSig = derEcdsaToRaw(signatureDer, 32);
+  } catch (e) {
+    throw new AppAttestError(e.message);
+  }
   if (!(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, rawSig, nonce))) {
     throw new AppAttestError("assertion signature invalid");
   }
@@ -166,28 +172,6 @@ export async function verifyAssertion({
   const counter = (authenticatorData[33] << 24) | (authenticatorData[34] << 16)
     | (authenticatorData[35] << 8) | authenticatorData[36];
   return { counter: counter >>> 0 };
-}
-
-// DER ECDSA signature SEQUENCE { INTEGER r, INTEGER s } -> fixed-width r||s.
-function derEcdsaToRaw(der, size) {
-  let pos = 0;
-  if (der[pos++] !== 0x30) throw new AppAttestError("signature: expected SEQUENCE");
-  ({ pos } = readDerLength(der, pos));
-  const readInt = () => {
-    if (der[pos++] !== 0x02) throw new AppAttestError("signature: expected INTEGER");
-    let len;
-    ({ len, pos } = readDerLength(der, pos));
-    let val = der.subarray(pos, pos + len);
-    pos += len;
-    while (val.length > size && val[0] === 0x00) val = val.subarray(1); // drop sign-padding
-    if (val.length > size) throw new AppAttestError("signature: integer too large");
-    const out = new Uint8Array(size);
-    out.set(val, size - val.length);
-    return out;
-  };
-  const r = readInt();
-  const s = readInt();
-  return concat(r, s);
 }
 
 // The credCert nonce extension is DER: SEQUENCE { [1] EXPLICIT OCTET STRING }.

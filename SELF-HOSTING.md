@@ -60,6 +60,8 @@ relay itself.
 
 You do **not** need to build or publish an iOS app. The relay verifies Apple App
 Attest for the existing iTerm2 companion app; `APP_ID` is preconfigured for it.
+Android phones prove themselves with Android Key Attestation instead, which
+needs `ANDROID_CERT_DIGESTS` set to the Android app's signing certificate digest.
 
 ---
 

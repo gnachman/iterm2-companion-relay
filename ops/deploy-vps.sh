@@ -24,6 +24,11 @@ fi
 : "${RELAY_ORIGIN_HOST:?set RELAY_ORIGIN_HOST (e.g. relay1.iterm2.com) via deploy.env or the environment}"
 APP_ID="${APP_ID:-H7V7XYVQ7D.com.googlecode.iterm2.companion}"
 APPATTEST_ENV="${APPATTEST_ENV:-production}"
+# Android Key Attestation: the app's package and the SHA-256 of its signing
+# certificate (hex, comma-separated for several). Without a digest the relay
+# refuses Android pairings.
+ANDROID_PACKAGE="${ANDROID_PACKAGE:-com.googlecode.iterm2.companion}"
+ANDROID_CERT_DIGESTS="${ANDROID_CERT_DIGESTS:-}"
 ATTEST_REQUIRED="${ATTEST_REQUIRED:-true}"
 RELAY_DAILY_BYTE_QUOTA="${RELAY_DAILY_BYTE_QUOTA:-8589934592}"
 ENABLE_DASHBOARD="${ENABLE_DASHBOARD:-true}"
@@ -163,6 +168,8 @@ RELAY_DB=/var/lib/iterm2-companion-relay/relay.db
 ATTEST_REQUIRED=${ATTEST_REQUIRED}
 APP_ID=${APP_ID}
 APPATTEST_ENV=${APPATTEST_ENV}
+ANDROID_PACKAGE=${ANDROID_PACKAGE}
+ANDROID_CERT_DIGESTS=${ANDROID_CERT_DIGESTS}
 RELAY_ORIGIN=${RELAY_ORIGIN}
 RELAY_ESTABLISHED_IDLE_TTL_MS=2592000000
 RELAY_DAILY_BYTE_QUOTA=${RELAY_DAILY_BYTE_QUOTA}

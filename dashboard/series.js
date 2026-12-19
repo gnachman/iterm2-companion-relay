@@ -186,7 +186,7 @@ const PUSH_RATE_FIELDS = [
   "push", "push_delivered", "push_failed", "push_bad_secret", "push_unknown_token",
   "push_apns_error", "rate_limited",
   "apns_connects", "apns_throttled", "apns_session_errors", "apns_discard_idle",
-  "apns_discard_timeout", "apns_timeouts", "lat_count",
+  "apns_discard_timeout", "apns_discard_connect", "apns_retries", "apns_timeouts", "lat_count",
   ...LAT_COLUMNS, ...REJECT_FIELDS,
 ];
 const PUSH_GAUGES = ["devices", "apns_sessions", "apns_oldest_session_s"];
@@ -195,11 +195,18 @@ const PUSH_GAUGES = ["devices", "apns_sessions", "apns_oldest_session_s"];
 // linearly inside the bucket like Prometheus' histogram_quantile. Observations
 // above the last bound can only be reported as that bound (the true value is at
 // least that), which is the conservative reading. null when nothing was observed.
+//
+// Samples from before the 25s bound existed hold 0 for it. That leaves its count
+// at 0 or below the previous bound's, which a real cumulative count never is when
+// slow pushes were seen, so the bound is ignored and 10s stays the ceiling.
 function latencyQuantile(q, cum, total) {
   if (!(total > 0)) return null;
   const rank = q * total;
+  const last = LAT_BOUNDS_MS.length - 1;
+  const hasLast = cum[last] > 0 && cum[last] >= cum[last - 1];
+  const n = hasLast ? last + 1 : last;
   let prevCount = 0, prevBound = 0;
-  for (let i = 0; i < LAT_BOUNDS_MS.length; i++) {
+  for (let i = 0; i < n; i++) {
     if (cum[i] >= rank) {
       const inBucket = cum[i] - prevCount;
       if (inBucket <= 0) return LAT_BOUNDS_MS[i];
@@ -208,7 +215,7 @@ function latencyQuantile(q, cum, total) {
     prevCount = cum[i];
     prevBound = LAT_BOUNDS_MS[i];
   }
-  return LAT_BOUNDS_MS[LAT_BOUNDS_MS.length - 1];
+  return LAT_BOUNDS_MS[n - 1];
 }
 
 function bucketizePush(rows, fromMs, toMs, buckets) {
@@ -319,7 +326,9 @@ export function buildPush(rows, { latest = null, fromMs, toMs, buckets = 240, no
     apns_throttled: windowTotal(rows, "apns_throttled"),
     apns_timeouts: windowTotal(rows, "apns_timeouts"),
     apns_session_errors: windowTotal(rows, "apns_session_errors"),
-    apns_discarded: windowTotal(rows, "apns_discard_idle") + windowTotal(rows, "apns_discard_timeout"),
+    apns_discarded: windowTotal(rows, "apns_discard_idle") + windowTotal(rows, "apns_discard_timeout")
+      + windowTotal(rows, "apns_discard_connect"),
+    apns_retries: windowTotal(rows, "apns_retries"),
     last_delivery_age_ms: lastDeliveryMs != null && cur ? Math.max(0, cur.ts - lastDeliveryMs) : null,
     last_sample_ts: latest ? latest.ts : (rows.length ? rows[rows.length - 1].ts : null),
     stale_ms: latest && nowMs ? nowMs - latest.ts : null,

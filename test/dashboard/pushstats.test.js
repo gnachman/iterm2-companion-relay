@@ -119,6 +119,22 @@ describe("buildPush: APNs stats", () => {
     expect(buildPush([a, b], { ...window, latest: b }).tiles.success_pct).toBeNull();
   });
 
+  it("uses the 25s bucket, connect discards and retries when the relay reports them", () => {
+    const b = sample(2, parsePushMetrics(EXPO + `pushrelay_apns_latency_seconds_bucket{le="25"} 10
+pushrelay_apns_discarded_connect_total 3
+pushrelay_apns_retries_total 4
+`));
+    const t = buildPush([sample(1, {}), b], { ...window, latest: b }).tiles;
+    expect(t.latency_p95_ms).toBe(17500);   // rank 9.5, halfway through (10s,25s]
+    expect(t.apns_discarded).toBe(5);       // idle 1 + timeout 1 + connect 3
+    expect(t.apns_retries).toBe(4);
+  });
+
+  it("samples without the 25s bucket keep 10s as the ceiling", () => {
+    const b = sample(2, { lat_count: 5 });   // every push slower than 10s
+    expect(buildPush([sample(1, {}), b], { ...window, latest: b }).tiles.latency_p95_ms).toBe(10000);
+  });
+
   it("a relay restart (counters reset) contributes no negative traffic", () => {
     const a = sample(1, { push_delivered: 50, push_failed: 5, lat_count: 55, lat_le100: 55 });
     const b = sample(2, { push_delivered: 2, push_failed: 0, lat_count: 2, lat_le100: 2 });  // restarted

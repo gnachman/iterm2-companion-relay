@@ -53,9 +53,10 @@ never reads as a relay one. It shows:
   *APNs success* is delivered ÷ (delivered + failed) over the range.
 - **APNs latency p50 / p95** — estimated from the histogram's bucket deltas
   (linear interpolation, like Prometheus' `histogram_quantile`). Anything slower
-  than the last bucket (10 s) reports as 10 s.
-- **Connection health** — timeouts, reconnects (with throttled and discarded
-  counts), open sessions and the oldest one's age. Timeouts and a climbing
+  than the last bucket (25 s) reports as 25 s; samples from a push relay without
+  the 25 s bucket top out at 10 s.
+- **Connection health** — timeouts, reconnects (with throttled, discarded
+  and retried counts), open sessions and the oldest one's age. Timeouts and a climbing
   reconnect rate are the signature of a dead connection to Apple.
 - **Rejected by Apple** — total with the top reasons in the note.
 - **Last delivery** — age of the last accepted push, as of the newest sample. It

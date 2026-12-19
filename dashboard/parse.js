@@ -146,6 +146,8 @@ const PUSH_PLAIN = {
   pushrelay_apns_session_errors_total: "apns_session_errors",
   pushrelay_apns_discarded_idle_total: "apns_discard_idle",
   pushrelay_apns_discarded_timeout_total: "apns_discard_timeout",
+  pushrelay_apns_discarded_connect_total: "apns_discard_connect",
+  pushrelay_apns_retries_total: "apns_retries",
   pushrelay_apns_request_timeouts_total: "apns_timeouts",
   pushrelay_apns_sessions: "apns_sessions",                       // gauge
   pushrelay_apns_oldest_session_age_seconds: "apns_oldest_session_s", // gauge
@@ -159,9 +161,10 @@ const PUSH_PLAIN = {
 const LAT_BUCKETS = [
   ["0.05", "lat_le50"], ["0.1", "lat_le100"], ["0.25", "lat_le250"], ["0.5", "lat_le500"],
   ["1", "lat_le1000"], ["2.5", "lat_le2500"], ["5", "lat_le5000"], ["10", "lat_le10000"],
+  ["25", "lat_le25000"],
 ];
 // Upper bounds in ms, in column order, for quantile estimation (series.js).
-export const LAT_BOUNDS_MS = [50, 100, 250, 500, 1000, 2500, 5000, 10000];
+export const LAT_BOUNDS_MS = [50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000];
 export const LAT_COLUMNS = LAT_BUCKETS.map(([, col]) => col);
 
 // Apple's rejection reasons that matter operationally get their own column; the

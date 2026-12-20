@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 9,
   "ranges": [
     { "low": 0, "high": 32767, "host": "relay2.iterm2.com" },
     { "low": 32768, "high": 65535, "host": "relay1.iterm2.com" }
